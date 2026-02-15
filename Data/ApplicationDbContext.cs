@@ -44,6 +44,7 @@ public class ApplicationDbContext : DbContext
                 .HasForeignKey(a => a.QuestionId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            // When a question is deleted, its comments should be deleted as well
             entity.HasMany(q => q.Comments)
                 .WithOne(c => c.Question)
                 .HasForeignKey(c => c.QuestionId)
@@ -63,6 +64,7 @@ public class ApplicationDbContext : DbContext
                 .HasForeignKey(a => a.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            // When an answer is deleted, its comments should be deleted as well
             entity.HasMany(a => a.Comments)
                 .WithOne(c => c.Answer)
                 .HasForeignKey(c => c.AnswerId)

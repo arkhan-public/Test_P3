@@ -1,19 +1,29 @@
-using Microsoft.EntityFrameworkCore;
-using QAWebApp.Data;
 using QAWebApp.DTOs;
 using QAWebApp.Models;
+using QAWebApp.Repositories.Interfaces;
 using QAWebApp.Services.Interfaces;
 
 namespace QAWebApp.Services.Implementations;
 
 public class AnswerService : IAnswerService
 {
-    private readonly ApplicationDbContext _context;
+    private readonly IAnswerRepository _answerRepository;
+    private readonly IQuestionRepository _questionRepository;
+    private readonly ICommentRepository _commentRepository;
+    private readonly IVoteRepository _voteRepository;
     private readonly ILogger<AnswerService> _logger;
 
-    public AnswerService(ApplicationDbContext context, ILogger<AnswerService> logger)
+    public AnswerService(
+        IAnswerRepository answerRepository,
+        IQuestionRepository questionRepository,
+        ICommentRepository commentRepository,
+        IVoteRepository voteRepository,
+        ILogger<AnswerService> logger)
     {
-        _context = context;
+        _answerRepository = answerRepository;
+        _questionRepository = questionRepository;
+        _commentRepository = commentRepository;
+        _voteRepository = voteRepository;
         _logger = logger;
     }
 
@@ -21,7 +31,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            var question = await _context.Questions.FindAsync(dto.QuestionId);
+            var question = await _questionRepository.GetByIdAsync(dto.QuestionId);
             if (question == null)
             {
                 return (false, "Question not found", null);
@@ -35,8 +45,8 @@ public class AnswerService : IAnswerService
                 CreatedAt = DateTime.UtcNow
             };
 
-            _context.Answers.Add(answer);
-            await _context.SaveChangesAsync();
+            await _answerRepository.AddAsync(answer);
+            await _answerRepository.SaveChangesAsync();
 
             _logger.LogInformation("Answer {AnswerId} created for question {QuestionId} by user {UserId}",
                 answer.Id, dto.QuestionId, userId);
@@ -53,7 +63,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            var answer = await _context.Answers.FindAsync(answerId);
+            var answer = await _answerRepository.GetByIdAsync(answerId);
 
             if (answer == null)
             {
@@ -70,7 +80,8 @@ public class AnswerService : IAnswerService
             answer.Body = dto.Body;
             answer.UpdatedAt = DateTime.UtcNow;
 
-            await _context.SaveChangesAsync();
+            _answerRepository.Update(answer);
+            await _answerRepository.SaveChangesAsync();
 
             _logger.LogInformation("Answer {AnswerId} updated by user {UserId}", answerId, userId);
             return (true, "Answer updated successfully");
@@ -86,7 +97,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            var answer = await _context.Answers.FindAsync(answerId);
+            var answer = await _answerRepository.GetAnswerWithDetailsAsync(answerId);
 
             if (answer == null)
             {
@@ -100,11 +111,33 @@ public class AnswerService : IAnswerService
                 return (false, "You do not have permission to delete this answer");
             }
 
-            _context.Answers.Remove(answer);
-            await _context.SaveChangesAsync();
+            // Delete all comments on the answer
+            var comments = await _commentRepository.GetCommentsByAnswerIdAsync(answerId);
+            if (comments.Any())
+            {
+                _commentRepository.RemoveRange(comments);
+                await _commentRepository.SaveChangesAsync();
+                _logger.LogInformation("Deleting {Count} comments from answer {AnswerId}", 
+                    comments.Count, answerId);
+            }
 
-            _logger.LogInformation("Answer {AnswerId} deleted by user {UserId}", answerId, userId);
-            return (true, "Answer deleted successfully");
+            // Delete all votes on the answer
+            var votes = await _voteRepository.GetVotesByAnswerIdAsync(answerId);
+            if (votes.Any())
+            {
+                _voteRepository.RemoveRange(votes);
+                await _voteRepository.SaveChangesAsync();
+                _logger.LogInformation("Deleting {Count} votes from answer {AnswerId}", 
+                    votes.Count, answerId);
+            }
+
+            // Finally, delete the answer
+            _answerRepository.Remove(answer);
+            await _answerRepository.SaveChangesAsync();
+
+            _logger.LogInformation("Answer {AnswerId} and all related data deleted successfully by user {UserId}", 
+                answerId, userId);
+            return (true, "Answer and all related content deleted successfully");
         }
         catch (Exception ex)
         {
@@ -117,9 +150,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            var answer = await _context.Answers
-                .Include(a => a.Question)
-                .FirstOrDefaultAsync(a => a.Id == answerId);
+            var answer = await _answerRepository.GetAnswerWithDetailsAsync(answerId);
 
             if (answer == null)
             {
@@ -134,17 +165,16 @@ public class AnswerService : IAnswerService
             }
 
             // Unaccept any previously accepted answer
-            var previouslyAccepted = await _context.Answers
-                .Where(a => a.QuestionId == answer.QuestionId && a.IsAccepted)
-                .ToListAsync();
-
-            foreach (var prev in previouslyAccepted)
+            var previouslyAccepted = await _answerRepository.GetAcceptedAnswerByQuestionIdAsync(answer.QuestionId);
+            if (previouslyAccepted != null && previouslyAccepted.Id != answerId)
             {
-                prev.IsAccepted = false;
+                previouslyAccepted.IsAccepted = false;
+                _answerRepository.Update(previouslyAccepted);
             }
 
             answer.IsAccepted = true;
-            await _context.SaveChangesAsync();
+            _answerRepository.Update(answer);
+            await _answerRepository.SaveChangesAsync();
 
             _logger.LogInformation("Answer {AnswerId} accepted for question {QuestionId}", answerId, answer.QuestionId);
             return (true, "Answer accepted successfully");
@@ -160,10 +190,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            return await _context.Answers
-                .Include(a => a.User)
-                .Include(a => a.Question)
-                .FirstOrDefaultAsync(a => a.Id == answerId);
+            return await _answerRepository.GetAnswerWithDetailsAsync(answerId);
         }
         catch (Exception ex)
         {
@@ -176,12 +203,7 @@ public class AnswerService : IAnswerService
     {
         try
         {
-            return await _context.Answers
-                .Include(a => a.User)
-                .Where(a => a.QuestionId == questionId)
-                .OrderByDescending(a => a.IsAccepted)
-                .ThenByDescending(a => a.VoteCount)
-                .ToListAsync();
+            return await _answerRepository.GetAnswersByQuestionIdAsync(questionId);
         }
         catch (Exception ex)
         {

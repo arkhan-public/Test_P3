@@ -42,6 +42,7 @@ public class QuestionsController : ControllerBase
             return BadRequest(new { message = result.Message });
         }
 
+        // Changed 'id' to 'questionId' to match the JavaScript expectation
         return Ok(new { message = result.Message, questionId = result.Question!.Id });
     }
 
